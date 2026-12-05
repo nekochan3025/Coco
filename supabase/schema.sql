@@ -1,0 +1,240 @@
+-- CocoLumber POS: Supabase schema. Run once in Supabase > SQL Editor > New query > Run.
+-- Design: the browser may only READ (by role) and call the functions below. Every stock change
+-- happens inside a function, in one transaction, so stock can never go negative or drift from history.
+
+create table if not exists profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  email text,
+  role text not null default 'cashier' check (role in ('admin','cashier'))
+);
+
+create table if not exists products (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  category text not null,
+  unit text not null,
+  stock numeric not null default 0 check (stock >= 0),
+  reorder numeric not null default 0 check (reorder >= 0),
+  removed boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists movements (
+  id uuid primary key default gen_random_uuid(),
+  created_at timestamptz not null default now(),
+  product_id uuid references products(id),
+  product text not null,
+  type text not null check (type in ('Received','Sold','Transferred','Used','Returned to supplier','Adjustment')),
+  dir text check (dir in ('IN','OUT')),
+  qty numeric not null,
+  unit text not null,
+  amount numeric not null default 0,
+  note text,
+  dimensions text,
+  pieces numeric,
+  user_email text
+);
+create index if not exists movements_created_idx on movements (created_at);
+
+create table if not exists sales (
+  id uuid primary key default gen_random_uuid(),
+  created_at timestamptz not null default now(),
+  total numeric not null,
+  customer text not null default 'Walk-in',
+  note text,
+  items jsonb not null,
+  user_email text
+);
+
+-- ---------- helpers ----------
+create or replace function is_admin() returns boolean
+language sql stable security definer set search_path = public as
+$$ select exists (select 1 from profiles where id = auth.uid() and role = 'admin') $$;
+
+create or replace function me() returns text
+language sql stable security definer set search_path = public as
+$$ select coalesce((select email from profiles where id = auth.uid()), 'unknown') $$;
+
+-- First account to sign up becomes admin; everyone after is a cashier (change in Table Editor > profiles).
+create or replace function handle_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into profiles (id, email, role)
+  values (new.id, new.email, case when (select count(*) from profiles) = 0 then 'admin' else 'cashier' end);
+  return new;
+end $$;
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute function handle_new_user();
+
+-- ---------- row level security: read only, by role ----------
+alter table profiles enable row level security;
+alter table products enable row level security;
+alter table movements enable row level security;
+alter table sales enable row level security;
+
+drop policy if exists profiles_read on profiles;
+create policy profiles_read on profiles for select to authenticated using (id = auth.uid() or is_admin());
+drop policy if exists products_read on products;
+create policy products_read on products for select to authenticated using (not removed or is_admin());
+drop policy if exists movements_read on movements;
+create policy movements_read on movements for select to authenticated using (is_admin());
+drop policy if exists sales_read on sales;
+create policy sales_read on sales for select to authenticated using (is_admin());
+-- No insert/update/delete policies on purpose: the browser cannot write tables directly.
+-- Newer Supabase projects do not expose new tables to logged-in users automatically.
+grant usage on schema public to authenticated;
+grant select on profiles, products, movements, sales to authenticated;
+
+-- ---------- functions the app calls ----------
+create or replace function record_sale(p_customer text, p_note text, p_items jsonb) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare
+  it jsonb; p products%rowtype;
+  qty numeric; price numeric; t numeric; w numeric; l numeric;
+  used numeric; line_total numeric; total numeric := 0;
+  sale_id uuid := gen_random_uuid(); items_out jsonb := '[]'::jsonb;
+  dims text; base text; lumber boolean; who text := me(); ts timestamptz := now();
+  cust text := nullif(trim(coalesce(p_customer,'')), ''); nte text := nullif(trim(coalesce(p_note,'')), '');
+begin
+  if auth.uid() is null then raise exception 'Not signed in.'; end if;
+  if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
+    raise exception 'Add at least one sale item.'; end if;
+  -- items are deducted one by one inside this transaction, so two lines of the same product are checked together
+  for it in select jsonb_array_elements(p_items) loop
+    select * into p from products where id = (it->>'product_id')::uuid and not removed for update;
+    if not found then raise exception 'Product not found.'; end if;
+    qty := (it->>'qty')::numeric; price := (it->>'price')::numeric;
+    if qty is null or qty <= 0 or price is null or price < 0 then
+      raise exception 'Enter quantity and actual selling price for each item.'; end if;
+    lumber := p.category = 'Coco lumber'; dims := null;
+    if lumber then
+      t := (it->>'thick')::numeric; w := (it->>'width')::numeric; l := (it->>'length')::numeric;
+      if coalesce(t,0) <= 0 or coalesce(w,0) <= 0 or coalesce(l,0) <= 0 then
+        raise exception 'Enter lumber thickness, width, and length for every lumber line.'; end if;
+      used := round((t * w * l / 12) * qty, 8);
+      dims := trim_scale(t)::text || ' × ' || trim_scale(w)::text || ' × ' || trim_scale(l)::text;
+      base := trim_scale(qty)::text || ' pcs · ' || dims;
+    else
+      used := qty; base := trim_scale(qty)::text || ' ' || p.unit;
+    end if;
+    if used > p.stock + 0.000000001 then
+      raise exception 'Not enough stock for %. Required: % %; available: % %.',
+        p.name, round(used,2), p.unit, round(p.stock,2), p.unit; end if;
+    line_total := round(qty * price, 2); total := total + line_total;
+    update products set stock = round(stock - used, 8) where id = p.id;
+    insert into movements (created_at, product_id, product, type, qty, unit, amount, note, dimensions, pieces, user_email)
+    values (ts, p.id, p.name, 'Sold', used, case when lumber then 'board feet' else p.unit end, line_total,
+            concat_ws(' · ', base, case when cust is not null then 'Customer: ' || cust end, nte), dims, qty, who);
+    items_out := items_out || jsonb_build_object('product', p.name, 'qty', qty,
+      'unit', case when lumber then 'pieces' else p.unit end, 'amount', line_total,
+      'details', case when lumber then dims || ' lumber · ' || round(used,2) || ' BF' else base end);
+  end loop;
+  insert into sales (id, created_at, total, customer, note, items, user_email)
+  values (sale_id, ts, total, coalesce(cust,'Walk-in'), nte, items_out, who);
+  return sale_id;
+end $$;
+
+create or replace function record_movement(p_product uuid, p_type text, p_qty numeric, p_note text, p_dest text)
+returns void language plpgsql security definer set search_path = public as $$
+declare p products%rowtype; is_in boolean := (p_type = 'Received'); nte text := nullif(trim(coalesce(p_note,'')), '');
+begin
+  if not is_admin() then raise exception 'Admins only.'; end if;
+  if p_type not in ('Received','Transferred','Used','Returned to supplier') then raise exception 'Invalid movement type.'; end if;
+  if p_qty is null or p_qty <= 0 then raise exception 'Enter a quantity greater than zero.'; end if;
+  if not is_in and nte is null then raise exception 'Please add a required note for stock out.'; end if;
+  if p_type = 'Transferred' and nullif(trim(coalesce(p_dest,'')), '') is null then
+    raise exception 'Please enter the transfer destination.'; end if;
+  select * into p from products where id = p_product and not removed for update;
+  if not found then raise exception 'Product not found.'; end if;
+  if not is_in and p_qty > p.stock + 0.000000001 then
+    raise exception 'Insufficient stock. Available: % %.', round(p.stock,2), p.unit; end if;
+  update products set stock = round(stock + case when is_in then p_qty else -p_qty end, 8) where id = p.id;
+  insert into movements (product_id, product, type, qty, unit, note, user_email)
+  values (p.id, p.name, p_type, p_qty, p.unit,
+          case when is_in then coalesce(nte,'Stock received')
+               when p_type = 'Transferred' then 'To ' || trim(p_dest) || ' · ' || nte else nte end, me());
+end $$;
+
+create or replace function save_product(p_id uuid, p_name text, p_category text, p_unit text, p_stock numeric, p_reorder numeric)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare p products%rowtype; nm text := trim(coalesce(p_name,'')); un text := trim(coalesce(p_unit,'')); diff numeric; pid uuid;
+begin
+  if not is_admin() then raise exception 'Admins only.'; end if;
+  if nm = '' or un = '' then raise exception 'Product name and unit are required.'; end if;
+  if p_category = 'Coco lumber' then
+    if lower(un) <> 'board feet' then raise exception 'Coco lumber must use board feet.'; end if; un := 'board feet'; end if;
+  if coalesce(p_stock,0) < 0 or coalesce(p_reorder,0) < 0 then raise exception 'Stock and alert threshold cannot be negative.'; end if;
+  if exists (select 1 from products where not removed and lower(name) = lower(nm) and id is distinct from p_id) then
+    raise exception 'A product with this name already exists.'; end if;
+  if p_id is not null then
+    select * into p from products where id = p_id and not removed for update;
+    if not found then raise exception 'Product not found.'; end if;
+    diff := round(coalesce(p_stock,0) - p.stock, 8);
+    update products set name = nm, category = p_category, unit = un, reorder = coalesce(p_reorder,0) where id = p_id;
+    if diff <> 0 then
+      update products set stock = round(stock + diff, 8) where id = p_id;
+      insert into movements (product_id, product, type, dir, qty, unit, note, user_email)
+      values (p_id, nm, 'Adjustment', case when diff > 0 then 'IN' else 'OUT' end, abs(diff), un, 'Stock corrected in Edit product', me());
+    end if;
+    return p_id;
+  end if;
+  insert into products (name, category, unit, stock, reorder) values (nm, p_category, un, 0, coalesce(p_reorder,0)) returning id into pid;
+  if coalesce(p_stock,0) > 0 then
+    update products set stock = p_stock where id = pid;
+    insert into movements (product_id, product, type, dir, qty, unit, note, user_email)
+    values (pid, nm, 'Adjustment', 'IN', p_stock, un, 'Opening stock', me());
+  end if;
+  return pid;
+end $$;
+
+create or replace function remove_product(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare p products%rowtype;
+begin
+  if not is_admin() then raise exception 'Admins only.'; end if;
+  select * into p from products where id = p_id and not removed for update;
+  if not found then raise exception 'Product not found.'; end if;
+  if p.stock > 0 then
+    insert into movements (product_id, product, type, dir, qty, unit, note, user_email)
+    values (p.id, p.name, 'Adjustment', 'OUT', p.stock, p.unit, 'Product removed from inventory', me());
+  end if;
+  update products set stock = 0, removed = true where id = p.id;
+end $$;
+
+create or replace function change_unit(p_id uuid, p_unit text) returns void
+language plpgsql security definer set search_path = public as $$
+declare p products%rowtype; un text := trim(coalesce(p_unit,''));
+begin
+  if not is_admin() then raise exception 'Admins only.'; end if;
+  if un = '' then raise exception 'Enter a unit name.'; end if;
+  select * into p from products where id = p_id and not removed;
+  if not found then raise exception 'Product not found.'; end if;
+  if p.category = 'Coco lumber' and lower(un) <> 'board feet' then
+    raise exception 'Coco lumber stock must remain measured in board feet for automatic dimension calculations.'; end if;
+  update products set unit = case when p.category = 'Coco lumber' then 'board feet' else un end where id = p_id;
+end $$;
+
+create or replace function reset_data() returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_admin() then raise exception 'Admins only.'; end if;
+  delete from movements where true; delete from sales where true; delete from products where true;
+end $$;
+
+-- Only signed-in users may call the functions (functions are public by default in Postgres).
+revoke all on function record_sale(text,text,jsonb), record_movement(uuid,text,numeric,text,text),
+  save_product(uuid,text,text,text,numeric,numeric), remove_product(uuid), change_unit(uuid,text), reset_data() from public, anon;
+grant execute on function record_sale(text,text,jsonb), record_movement(uuid,text,numeric,text,text),
+  save_product(uuid,text,text,text,numeric,numeric), remove_product(uuid), change_unit(uuid,text), reset_data() to authenticated;
+
+-- ---------- OPTIONAL: sample products for client testing (delete these lines for a clean start) ----------
+insert into products (name, category, unit, stock, reorder)
+select * from (values
+  ('Coco lumber (mixed sizes)','Coco lumber','board feet',15842,500),
+  ('Bamboo poles','Bamboo','items',320,50),
+  ('Native woven basket','Native products','items',24,10),
+  ('Plywood sheet','Plywood / other lumber','items',0,10),
+  ('Coco lumber offcuts','Coco lumber','board feet',210,80)
+) v(name,category,unit,stock,reorder)
+where not exists (select 1 from products);
