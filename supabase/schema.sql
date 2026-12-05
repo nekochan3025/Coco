@@ -165,6 +165,15 @@ end $$;
 revoke all on function add_category(text), rename_category(uuid,text), delete_category(uuid) from public, anon;
 grant execute on function add_category(text), rename_category(uuid,text), delete_category(uuid) to authenticated;
 
+-- ---------- PARENT PRODUCTS AND SIZES (v9) ----------
+-- A size (child) is a normal product row that points at its parent. Stock, sales and history work per size.
+alter table products add column if not exists parent_id uuid references products(id);
+create index if not exists products_parent_idx on products (parent_id);
+-- "Plywood sheet · 4mm" for a size, plain name otherwise: what history and receipts show
+create or replace function product_label(p products) returns text language sql stable as $$
+  select case when p.parent_id is null then p.name
+              else coalesce((select name from products where id = p.parent_id), '?') || ' · ' || p.name end $$;
+
 -- ---------- NO DOUBLE BOOKING (v5) ----------
 -- Every sale / stock movement carries a unique request id. If the same request arrives twice
 -- (double tap, network retry), the second one is ignored instead of booking again.
@@ -196,6 +205,8 @@ begin
   for it in select jsonb_array_elements(p_items) loop
     select * into p from products where id = (it->>'product_id')::uuid and not removed for update;
     if not found then raise exception 'Product not found.'; end if;
+    if exists (select 1 from products c where c.parent_id = p.id and not c.removed) then
+      raise exception 'Choose a size for %.', p.name; end if;
     qty := (it->>'qty')::numeric; price := (it->>'price')::numeric;
     if qty is null or qty <= 0 or price is null or price < 0 then
       raise exception 'Enter quantity and actual selling price for each item.'; end if;
@@ -212,13 +223,13 @@ begin
     end if;
     if used > p.stock + 0.000000001 then
       raise exception 'Not enough stock for %. Required: % %; available: % %.',
-        p.name, round(used,2), p.unit, round(p.stock,2), p.unit; end if;
+        product_label(p), round(used,2), p.unit, round(p.stock,2), p.unit; end if;
     line_total := round(qty * price, 2); total := total + line_total;
     update products set stock = round(stock - used, 8) where id = p.id;
     insert into movements (created_at, product_id, product, type, qty, unit, amount, note, dimensions, pieces, user_email)
-    values (ts, p.id, p.name, 'Sold', used, case when lumber then 'board feet' else p.unit end, line_total,
+    values (ts, p.id, product_label(p), 'Sold', used, case when lumber then 'board feet' else p.unit end, line_total,
             concat_ws(' · ', base, case when cust is not null then 'Customer: ' || cust end, nte), dims, qty, who);
-    items_out := items_out || jsonb_build_object('product', p.name, 'qty', qty,
+    items_out := items_out || jsonb_build_object('product', product_label(p), 'qty', qty,
       'unit', case when lumber then 'pieces' else p.unit end, 'amount', line_total,
       'details', case when lumber then dims || ' lumber · ' || round(used,2) || ' BF' else base end);
   end loop;
@@ -243,64 +254,107 @@ begin
   end if;
   select * into p from products where id = p_product and not removed for update;
   if not found then raise exception 'Product not found.'; end if;
+  if exists (select 1 from products c where c.parent_id = p.id and not c.removed) then
+    raise exception 'Choose a size for %.', p.name; end if;
   if not is_in and p_qty > p.stock + 0.000000001 then
     raise exception 'Insufficient stock. Available: % %.', round(p.stock,2), p.unit; end if;
   update products set stock = round(stock + case when is_in then p_qty else -p_qty end, 8) where id = p.id;
   insert into movements (product_id, product, type, qty, unit, note, user_email)
-  values (p.id, p.name, p_type, p_qty, p.unit,
+  values (p.id, product_label(p), p_type, p_qty, p.unit,
           case when is_in then coalesce(nte,'Stock received')
                when p_type = 'Transferred' then 'To ' || trim(p_dest) || ' · ' || nte else nte end, me());
 end $$;
 
-create or replace function save_product(p_id uuid, p_name text, p_category text, p_unit text, p_stock numeric, p_reorder numeric)
+drop function if exists save_product(uuid,text,text,text,numeric,numeric);
+create or replace function save_product(p_id uuid, p_name text, p_category text, p_unit text, p_stock numeric, p_reorder numeric, p_parent uuid default null)
 returns uuid language plpgsql security definer set search_path = public as $$
-declare p products%rowtype; nm text := trim(coalesce(p_name,'')); un text := trim(coalesce(p_unit,'')); diff numeric; pid uuid;
-  cat text := regexp_replace(trim(coalesce(p_category,'')), '\s+', ' ', 'g'); cname text;
+declare p products%rowtype; par products%rowtype; nm text := trim(coalesce(p_name,'')); un text := trim(coalesce(p_unit,''));
+  diff numeric; pid uuid; cat text := regexp_replace(trim(coalesce(p_category,'')), '\s+', ' ', 'g'); cname text;
+  par_id uuid; has_kids boolean := false; lbl text;
 begin
   if not is_admin() then raise exception 'Admins only.'; end if;
-  if nm = '' or un = '' then raise exception 'Product name and unit are required.'; end if;
-  if cat = '' or length(cat) > 40 then raise exception 'Category name must be 1 to 40 characters.'; end if;
-  -- use the existing category (any capitalisation), or create it when it is new; if the save fails, the new category is not kept either
-  insert into categories (name) values (cat) on conflict do nothing;
-  select name into cname from categories where lower(name) = lower(cat) for share;   -- cannot be deleted while we save
-  if not found then raise exception 'Choose a valid category.'; end if;
-  p_category := cname;
-  if p_category = 'Coco lumber' then
-    if lower(un) <> 'board feet' then raise exception 'Coco lumber must use board feet.'; end if; un := 'board feet'; end if;
+  if nm = '' then raise exception 'Product name is required.'; end if;
   if coalesce(p_stock,0) < 0 or coalesce(p_reorder,0) < 0 then raise exception 'Stock and alert threshold cannot be negative.'; end if;
-  if exists (select 1 from products where not removed and lower(name) = lower(nm) and id is distinct from p_id) then
-    raise exception 'A product with this name already exists.'; end if;
+
+  -- an existing product keeps its parent (or lack of one); only a new product can be given a parent
   if p_id is not null then
     select * into p from products where id = p_id and not removed for update;
     if not found then raise exception 'Product not found.'; end if;
-    diff := round(coalesce(p_stock,0) - p.stock, 8);
-    update products set name = nm, category = p_category, unit = un, reorder = coalesce(p_reorder,0) where id = p_id;
+    par_id := p.parent_id;
+    has_kids := exists (select 1 from products where parent_id = p.id and not removed);
+  else
+    par_id := p_parent;
+  end if;
+
+  if par_id is not null then
+    -- a size copies its category and unit from the parent
+    select * into par from products where id = par_id and not removed for update;
+    if not found then raise exception 'Parent product not found.'; end if;
+    if par.parent_id is not null then raise exception 'A size cannot have sizes of its own.'; end if;
+    if par.category = 'Coco lumber' then
+      raise exception 'Coco lumber is measured by dimensions and cannot have sizes.'; end if;
+    if p_id is null and par.stock <> 0 and not exists (select 1 from products where parent_id = par.id and not removed) then
+      raise exception '% still has % % in stock. Edit it and set its stock to 0 first, then enter that stock as the opening stock of a size.',
+        par.name, round(par.stock,2), par.unit; end if;
+    cname := par.category; un := par.unit;
+    if exists (select 1 from products where parent_id = par_id and not removed and lower(name) = lower(nm) and id is distinct from p_id) then
+      raise exception 'This product already has a size with this name.'; end if;
+  else
+    if un = '' then raise exception 'Product unit is required.'; end if;
+    if cat = '' or length(cat) > 40 then raise exception 'Category name must be 1 to 40 characters.'; end if;
+    -- use the existing category (any capitalisation), or create it when it is new; if the save fails, the new category is not kept either
+    insert into categories (name) values (cat) on conflict do nothing;
+    select name into cname from categories where lower(name) = lower(cat) for share;   -- cannot be deleted while we save
+    if not found then raise exception 'Choose a valid category.'; end if;
+    if cname = 'Coco lumber' then
+      if has_kids then raise exception 'Coco lumber cannot have sizes.'; end if;
+      if lower(un) <> 'board feet' then raise exception 'Coco lumber must use board feet.'; end if; un := 'board feet'; end if;
+    if exists (select 1 from products where parent_id is null and not removed and lower(name) = lower(nm) and id is distinct from p_id) then
+      raise exception 'A product with this name already exists.'; end if;
+  end if;
+
+  if p_id is not null then
+    -- a product that has sizes holds no stock itself: its sizes do
+    diff := case when has_kids then 0 else round(coalesce(p_stock,0) - p.stock, 8) end;
+    update products set name = nm, category = cname, unit = un, reorder = coalesce(p_reorder,0) where id = p_id;
+    if has_kids then update products set category = cname, unit = un where parent_id = p_id; end if;
+    select * into p from products where id = p_id; lbl := product_label(p);
     if diff <> 0 then
       update products set stock = round(stock + diff, 8) where id = p_id;
       insert into movements (product_id, product, type, dir, qty, unit, note, user_email)
-      values (p_id, nm, 'Adjustment', case when diff > 0 then 'IN' else 'OUT' end, abs(diff), un, 'Stock corrected in Edit product', me());
+      values (p_id, lbl, 'Adjustment', case when diff > 0 then 'IN' else 'OUT' end, abs(diff), un, 'Stock corrected in Edit product', me());
     end if;
     return p_id;
   end if;
-  insert into products (name, category, unit, stock, reorder) values (nm, p_category, un, 0, coalesce(p_reorder,0)) returning id into pid;
+
+  insert into products (name, category, unit, stock, reorder, parent_id) values (nm, cname, un, 0, coalesce(p_reorder,0), par_id) returning id into pid;
   if coalesce(p_stock,0) > 0 then
     update products set stock = p_stock where id = pid;
+    select * into p from products where id = pid; lbl := product_label(p);
     insert into movements (product_id, product, type, dir, qty, unit, note, user_email)
-    values (pid, nm, 'Adjustment', 'IN', p_stock, un, 'Opening stock', me());
+    values (pid, lbl, 'Adjustment', 'IN', p_stock, un, 'Opening stock', me());
   end if;
   return pid;
 end $$;
 
 create or replace function remove_product(p_id uuid) returns void
 language plpgsql security definer set search_path = public as $$
-declare p products%rowtype;
+declare p products%rowtype; k products%rowtype;
 begin
   if not is_admin() then raise exception 'Admins only.'; end if;
   select * into p from products where id = p_id and not removed for update;
   if not found then raise exception 'Product not found.'; end if;
+  -- deleting a parent deletes all its sizes too (each one's leftover stock is written off in the history)
+  for k in select * from products where parent_id = p.id and not removed for update loop
+    if k.stock > 0 then
+      insert into movements (product_id, product, type, dir, qty, unit, note, user_email)
+      values (k.id, product_label(k), 'Adjustment', 'OUT', k.stock, k.unit, 'Product removed from inventory', me());
+    end if;
+    update products set stock = 0, removed = true where id = k.id;
+  end loop;
   if p.stock > 0 then
     insert into movements (product_id, product, type, dir, qty, unit, note, user_email)
-    values (p.id, p.name, 'Adjustment', 'OUT', p.stock, p.unit, 'Product removed from inventory', me());
+    values (p.id, product_label(p), 'Adjustment', 'OUT', p.stock, p.unit, 'Product removed from inventory', me());
   end if;
   update products set stock = 0, removed = true where id = p.id;
 end $$;
@@ -311,11 +365,13 @@ declare p products%rowtype; un text := trim(coalesce(p_unit,''));
 begin
   if not is_admin() then raise exception 'Admins only.'; end if;
   if un = '' then raise exception 'Enter a unit name.'; end if;
-  select * into p from products where id = p_id and not removed;
+  select * into p from products where id = p_id and not removed for update;
   if not found then raise exception 'Product not found.'; end if;
+  if p.parent_id is not null then raise exception 'A size uses its parent''s unit. Change the unit on the parent product.'; end if;
   if p.category = 'Coco lumber' and lower(un) <> 'board feet' then
     raise exception 'Coco lumber stock must remain measured in board feet for automatic dimension calculations.'; end if;
-  update products set unit = case when p.category = 'Coco lumber' then 'board feet' else un end where id = p_id;
+  un := case when p.category = 'Coco lumber' then 'board feet' else un end;
+  update products set unit = un where id = p_id or parent_id = p_id;   -- sizes follow their parent
 end $$;
 
 create or replace function set_user_role(p_id uuid, p_role text) returns void
@@ -337,9 +393,9 @@ end $$;
 
 -- Only signed-in users may call the functions (functions are public by default in Postgres).
 revoke all on function record_sale(text,text,jsonb,uuid), record_movement(uuid,text,numeric,text,text,uuid),
-  save_product(uuid,text,text,text,numeric,numeric), remove_product(uuid), change_unit(uuid,text), reset_data(), set_user_role(uuid,text) from public, anon;
+  save_product(uuid,text,text,text,numeric,numeric,uuid), remove_product(uuid), change_unit(uuid,text), reset_data(), set_user_role(uuid,text) from public, anon;
 grant execute on function record_sale(text,text,jsonb,uuid), record_movement(uuid,text,numeric,text,text,uuid),
-  save_product(uuid,text,text,text,numeric,numeric), remove_product(uuid), change_unit(uuid,text), reset_data(), set_user_role(uuid,text) to authenticated;
+  save_product(uuid,text,text,text,numeric,numeric,uuid), remove_product(uuid), change_unit(uuid,text), reset_data(), set_user_role(uuid,text) to authenticated;
 
 -- (Sample products were removed from this script: re-running it must never bring back data that was cleared.)
 
