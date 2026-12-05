@@ -5,8 +5,14 @@
 create table if not exists profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   email text,
-  role text not null default 'cashier' check (role in ('admin','cashier'))
+  role text not null default 'pending' check (role in ('admin','cashier','pending'))
 );
+-- upgrade path for projects created before usernames existed (safe to re-run)
+alter table profiles add column if not exists username text;
+alter table profiles add column if not exists contact_email text;
+create unique index if not exists profiles_username_key on profiles (lower(username));
+alter table profiles drop constraint if exists profiles_role_check;
+alter table profiles add constraint profiles_role_check check (role in ('admin','cashier','pending'));
 
 create table if not exists products (
   id uuid primary key default gen_random_uuid(),
@@ -51,16 +57,23 @@ create or replace function is_admin() returns boolean
 language sql stable security definer set search_path = public as
 $$ select exists (select 1 from profiles where id = auth.uid() and role = 'admin') $$;
 
+create or replace function is_staff() returns boolean
+language sql stable security definer set search_path = public as
+$$ select exists (select 1 from profiles where id = auth.uid() and role in ('admin','cashier')) $$;
+
 create or replace function me() returns text
 language sql stable security definer set search_path = public as
 $$ select coalesce((select email from profiles where id = auth.uid()), 'unknown') $$;
 
--- First account to sign up becomes admin; everyone after is a cashier (change in Table Editor > profiles).
+-- First account becomes admin; every later sign-up is 'pending' (no access) until an admin approves it in the app.
+-- The app signs people up as <username>@cocopos.app and passes username + contact email as metadata.
 create or replace function handle_new_user() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
-  insert into profiles (id, email, role)
-  values (new.id, new.email, case when (select count(*) from profiles) = 0 then 'admin' else 'cashier' end);
+  insert into profiles (id, email, role, username, contact_email)
+  values (new.id, new.email, case when (select count(*) from profiles) = 0 then 'admin' else 'pending' end,
+          nullif(lower(trim(new.raw_user_meta_data->>'username')), ''),
+          nullif(trim(new.raw_user_meta_data->>'contact_email'), ''));
   return new;
 end $$;
 drop trigger if exists on_auth_user_created on auth.users;
@@ -76,7 +89,7 @@ alter table sales enable row level security;
 drop policy if exists profiles_read on profiles;
 create policy profiles_read on profiles for select to authenticated using (id = auth.uid() or is_admin());
 drop policy if exists products_read on products;
-create policy products_read on products for select to authenticated using (not removed or is_admin());
+create policy products_read on products for select to authenticated using (is_staff() and (not removed or is_admin()));
 drop policy if exists movements_read on movements;
 create policy movements_read on movements for select to authenticated using (is_admin());
 drop policy if exists sales_read on sales;
@@ -97,7 +110,7 @@ declare
   dims text; base text; lumber boolean; who text := me(); ts timestamptz := now();
   cust text := nullif(trim(coalesce(p_customer,'')), ''); nte text := nullif(trim(coalesce(p_note,'')), '');
 begin
-  if auth.uid() is null then raise exception 'Not signed in.'; end if;
+  if not is_staff() then raise exception 'Your account is not approved yet.'; end if;
   if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
     raise exception 'Add at least one sale item.'; end if;
   -- items are deducted one by one inside this transaction, so two lines of the same product are checked together
@@ -215,6 +228,16 @@ begin
   update products set unit = case when p.category = 'Coco lumber' then 'board feet' else un end where id = p_id;
 end $$;
 
+create or replace function set_user_role(p_id uuid, p_role text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_admin() then raise exception 'Admins only.'; end if;
+  if p_role not in ('pending','cashier','admin') then raise exception 'Invalid role.'; end if;
+  if p_id = auth.uid() then raise exception 'You cannot change your own role.'; end if;
+  update profiles set role = p_role where id = p_id;
+  if not found then raise exception 'User not found.'; end if;
+end $$;
+
 create or replace function reset_data() returns void
 language plpgsql security definer set search_path = public as $$
 begin
@@ -224,9 +247,9 @@ end $$;
 
 -- Only signed-in users may call the functions (functions are public by default in Postgres).
 revoke all on function record_sale(text,text,jsonb), record_movement(uuid,text,numeric,text,text),
-  save_product(uuid,text,text,text,numeric,numeric), remove_product(uuid), change_unit(uuid,text), reset_data() from public, anon;
+  save_product(uuid,text,text,text,numeric,numeric), remove_product(uuid), change_unit(uuid,text), reset_data(), set_user_role(uuid,text) from public, anon;
 grant execute on function record_sale(text,text,jsonb), record_movement(uuid,text,numeric,text,text),
-  save_product(uuid,text,text,text,numeric,numeric), remove_product(uuid), change_unit(uuid,text), reset_data() to authenticated;
+  save_product(uuid,text,text,text,numeric,numeric), remove_product(uuid), change_unit(uuid,text), reset_data(), set_user_role(uuid,text) to authenticated;
 
 -- ---------- OPTIONAL: sample products for client testing (delete these lines for a clean start) ----------
 insert into products (name, category, unit, stock, reorder)
