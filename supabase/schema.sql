@@ -112,12 +112,12 @@ alter table categories enable row level security;
 drop policy if exists categories_read on categories;
 create policy categories_read on categories for select to authenticated using (is_staff());
 grant select on categories to authenticated;
-insert into categories (name, protected) values ('Coco lumber', true), ('Native products', true)
+insert into categories (name, protected) values ('Coco lumber', true), ('Native products', true), ('Hardware supply', true)
   on conflict do nothing;
 insert into categories (name)                       -- keep every category already used by a product
   select distinct category from products where category not in (select name from categories)
   on conflict do nothing;
-update categories set protected = true where name in ('Coco lumber','Native products');
+update categories set protected = true where name in ('Coco lumber','Native products','Hardware supply');
 
 create or replace function add_category(p_name text) returns void
 language plpgsql security definer set search_path = public as $$
