@@ -261,3 +261,10 @@ select * from (values
   ('Coco lumber offcuts','Coco lumber','board feet',210,80)
 ) v(name,category,unit,stock,reorder)
 where not exists (select 1 from products);
+
+-- ---------- LIVE SYNC (v4): push changes to every open screen instantly ----------
+do $$ begin
+  begin alter publication supabase_realtime add table products; exception when duplicate_object then null; end;
+  begin alter publication supabase_realtime add table movements; exception when duplicate_object then null; end;
+  begin alter publication supabase_realtime add table sales; exception when duplicate_object then null; end;
+end $$;
