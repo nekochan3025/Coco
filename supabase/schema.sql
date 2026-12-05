@@ -115,7 +115,7 @@ grant select on categories to authenticated;
 insert into categories (name, protected) values ('Coco lumber', true), ('Native products', true), ('Hardware supply', true)
   on conflict do nothing;
 insert into categories (name)                       -- keep every category already used by a product
-  select distinct category from products where category not in (select name from categories)
+  select distinct category from products where not removed and category not in (select name from categories)
   on conflict do nothing;
 update categories set protected = true where name in ('Coco lumber','Native products','Hardware supply');
 
@@ -255,11 +255,16 @@ end $$;
 create or replace function save_product(p_id uuid, p_name text, p_category text, p_unit text, p_stock numeric, p_reorder numeric)
 returns uuid language plpgsql security definer set search_path = public as $$
 declare p products%rowtype; nm text := trim(coalesce(p_name,'')); un text := trim(coalesce(p_unit,'')); diff numeric; pid uuid;
+  cat text := regexp_replace(trim(coalesce(p_category,'')), '\s+', ' ', 'g'); cname text;
 begin
   if not is_admin() then raise exception 'Admins only.'; end if;
   if nm = '' or un = '' then raise exception 'Product name and unit are required.'; end if;
-  perform 1 from categories where name = p_category for share;   -- the category must exist, and cannot be deleted while we save
+  if cat = '' or length(cat) > 40 then raise exception 'Category name must be 1 to 40 characters.'; end if;
+  -- use the existing category (any capitalisation), or create it when it is new; if the save fails, the new category is not kept either
+  insert into categories (name) values (cat) on conflict do nothing;
+  select name into cname from categories where lower(name) = lower(cat) for share;   -- cannot be deleted while we save
   if not found then raise exception 'Choose a valid category.'; end if;
+  p_category := cname;
   if p_category = 'Coco lumber' then
     if lower(un) <> 'board feet' then raise exception 'Coco lumber must use board feet.'; end if; un := 'board feet'; end if;
   if coalesce(p_stock,0) < 0 or coalesce(p_reorder,0) < 0 then raise exception 'Stock and alert threshold cannot be negative.'; end if;
