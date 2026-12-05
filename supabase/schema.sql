@@ -100,6 +100,71 @@ grant usage on schema public to authenticated;
 grant select on profiles, products, movements, sales to authenticated;
 
 -- ---------- functions the app calls ----------
+-- ---------- CATEGORIES (v6): admins can add, rename and delete ----------
+create table if not exists categories (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  protected boolean not null default false,   -- built-in: the app's lumber / native logic depends on these names
+  created_at timestamptz not null default now()
+);
+create unique index if not exists categories_name_uq on categories (lower(name));
+alter table categories enable row level security;
+drop policy if exists categories_read on categories;
+create policy categories_read on categories for select to authenticated using (is_staff());
+grant select on categories to authenticated;
+insert into categories (name, protected) values ('Coco lumber', true), ('Native products', true)
+  on conflict do nothing;
+insert into categories (name)                       -- keep every category already used by a product
+  select distinct category from products where category not in (select name from categories)
+  on conflict do nothing;
+update categories set protected = true where name in ('Coco lumber','Native products');
+
+create or replace function add_category(p_name text) returns void
+language plpgsql security definer set search_path = public as $$
+declare nm text := regexp_replace(trim(coalesce(p_name,'')), '\s+', ' ', 'g');
+begin
+  if not is_admin() then raise exception 'Admins only.'; end if;
+  if nm = '' or length(nm) > 40 then raise exception 'Category name must be 1 to 40 characters.'; end if;
+  if exists (select 1 from categories where lower(name) = lower(nm)) then
+    raise exception 'A category with this name already exists.'; end if;
+  insert into categories (name) values (nm);
+exception when unique_violation then raise exception 'A category with this name already exists.';
+end $$;
+
+create or replace function rename_category(p_id uuid, p_name text) returns void
+language plpgsql security definer set search_path = public as $$
+declare c categories%rowtype; nm text := regexp_replace(trim(coalesce(p_name,'')), '\s+', ' ', 'g');
+begin
+  if not is_admin() then raise exception 'Admins only.'; end if;
+  select * into c from categories where id = p_id for update;
+  if not found then raise exception 'Category not found.'; end if;
+  if c.protected then raise exception '"%" is a built-in category and cannot be renamed.', c.name; end if;
+  if nm = '' or length(nm) > 40 then raise exception 'Category name must be 1 to 40 characters.'; end if;
+  if exists (select 1 from categories where lower(name) = lower(nm) and id <> p_id) then
+    raise exception 'A category with this name already exists.'; end if;
+  if nm = c.name then return; end if;
+  update categories set name = nm where id = p_id;
+  update products set category = nm where category = c.name;   -- products follow the new name, in one step
+exception when unique_violation then raise exception 'A category with this name already exists.';
+end $$;
+
+create or replace function delete_category(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare c categories%rowtype; n int;
+begin
+  if not is_admin() then raise exception 'Admins only.'; end if;
+  select * into c from categories where id = p_id for update;
+  if not found then raise exception 'Category not found.'; end if;
+  if c.protected then raise exception '"%" is a built-in category and cannot be deleted.', c.name; end if;
+  select count(*) into n from products where category = c.name and not removed;
+  if n > 0 then
+    raise exception 'Cannot delete "%": % product(s) still use it. Move or remove them first.', c.name, n; end if;
+  delete from categories where id = p_id;
+end $$;
+
+revoke all on function add_category(text), rename_category(uuid,text), delete_category(uuid) from public, anon;
+grant execute on function add_category(text), rename_category(uuid,text), delete_category(uuid) to authenticated;
+
 -- ---------- NO DOUBLE BOOKING (v5) ----------
 -- Every sale / stock movement carries a unique request id. If the same request arrives twice
 -- (double tap, network retry), the second one is ignored instead of booking again.
@@ -193,6 +258,8 @@ declare p products%rowtype; nm text := trim(coalesce(p_name,'')); un text := tri
 begin
   if not is_admin() then raise exception 'Admins only.'; end if;
   if nm = '' or un = '' then raise exception 'Product name and unit are required.'; end if;
+  perform 1 from categories where name = p_category for share;   -- the category must exist, and cannot be deleted while we save
+  if not found then raise exception 'Choose a valid category.'; end if;
   if p_category = 'Coco lumber' then
     if lower(un) <> 'board feet' then raise exception 'Coco lumber must use board feet.'; end if; un := 'board feet'; end if;
   if coalesce(p_stock,0) < 0 or coalesce(p_reorder,0) < 0 then raise exception 'Stock and alert threshold cannot be negative.'; end if;
@@ -269,20 +336,12 @@ revoke all on function record_sale(text,text,jsonb,uuid), record_movement(uuid,t
 grant execute on function record_sale(text,text,jsonb,uuid), record_movement(uuid,text,numeric,text,text,uuid),
   save_product(uuid,text,text,text,numeric,numeric), remove_product(uuid), change_unit(uuid,text), reset_data(), set_user_role(uuid,text) to authenticated;
 
--- ---------- OPTIONAL: sample products for client testing (delete these lines for a clean start) ----------
-insert into products (name, category, unit, stock, reorder)
-select * from (values
-  ('Coco lumber (mixed sizes)','Coco lumber','board feet',15842,500),
-  ('Bamboo poles','Bamboo','items',320,50),
-  ('Native woven basket','Native products','items',24,10),
-  ('Plywood sheet','Plywood / other lumber','items',0,10),
-  ('Coco lumber offcuts','Coco lumber','board feet',210,80)
-) v(name,category,unit,stock,reorder)
-where not exists (select 1 from products);
+-- (Sample products were removed from this script: re-running it must never bring back data that was cleared.)
 
 -- ---------- LIVE SYNC (v4): push changes to every open screen instantly ----------
 do $$ begin
   begin alter publication supabase_realtime add table products; exception when duplicate_object then null; end;
   begin alter publication supabase_realtime add table movements; exception when duplicate_object then null; end;
   begin alter publication supabase_realtime add table sales; exception when duplicate_object then null; end;
+  begin alter publication supabase_realtime add table categories; exception when duplicate_object then null; end;
 end $$;
