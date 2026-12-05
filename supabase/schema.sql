@@ -100,7 +100,15 @@ grant usage on schema public to authenticated;
 grant select on profiles, products, movements, sales to authenticated;
 
 -- ---------- functions the app calls ----------
-create or replace function record_sale(p_customer text, p_note text, p_items jsonb) returns uuid
+-- ---------- NO DOUBLE BOOKING (v5) ----------
+-- Every sale / stock movement carries a unique request id. If the same request arrives twice
+-- (double tap, network retry), the second one is ignored instead of booking again.
+create table if not exists request_log (id uuid primary key, created_at timestamptz not null default now());
+alter table request_log enable row level security;  -- no policies: browsers cannot read or write it
+drop function if exists record_sale(text,text,jsonb);
+drop function if exists record_movement(uuid,text,numeric,text,text);
+
+create or replace function record_sale(p_customer text, p_note text, p_items jsonb, p_request uuid default null) returns uuid
 language plpgsql security definer set search_path = public as $$
 declare
   it jsonb; p products%rowtype;
@@ -113,6 +121,12 @@ begin
   if not is_staff() then raise exception 'Your account is not approved yet.'; end if;
   if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
     raise exception 'Add at least one sale item.'; end if;
+  if p_request is not null then
+    insert into request_log(id) values (p_request) on conflict do nothing;
+    if not found then return null; end if;  -- already booked: do nothing
+  end if;
+  -- lock every product in this sale in a fixed order first, so two sales can never deadlock each other
+  perform 1 from products where id in (select (e->>'product_id')::uuid from jsonb_array_elements(p_items) e) order by id for update;
   -- items are deducted one by one inside this transaction, so two lines of the same product are checked together
   for it in select jsonb_array_elements(p_items) loop
     select * into p from products where id = (it->>'product_id')::uuid and not removed for update;
@@ -148,7 +162,7 @@ begin
   return sale_id;
 end $$;
 
-create or replace function record_movement(p_product uuid, p_type text, p_qty numeric, p_note text, p_dest text)
+create or replace function record_movement(p_product uuid, p_type text, p_qty numeric, p_note text, p_dest text, p_request uuid default null)
 returns void language plpgsql security definer set search_path = public as $$
 declare p products%rowtype; is_in boolean := (p_type = 'Received'); nte text := nullif(trim(coalesce(p_note,'')), '');
 begin
@@ -158,6 +172,10 @@ begin
   if not is_in and nte is null then raise exception 'Please add a required note for stock out.'; end if;
   if p_type = 'Transferred' and nullif(trim(coalesce(p_dest,'')), '') is null then
     raise exception 'Please enter the transfer destination.'; end if;
+  if p_request is not null then
+    insert into request_log(id) values (p_request) on conflict do nothing;
+    if not found then return; end if;  -- already booked: do nothing
+  end if;
   select * into p from products where id = p_product and not removed for update;
   if not found then raise exception 'Product not found.'; end if;
   if not is_in and p_qty > p.stock + 0.000000001 then
@@ -246,9 +264,9 @@ begin
 end $$;
 
 -- Only signed-in users may call the functions (functions are public by default in Postgres).
-revoke all on function record_sale(text,text,jsonb), record_movement(uuid,text,numeric,text,text),
+revoke all on function record_sale(text,text,jsonb,uuid), record_movement(uuid,text,numeric,text,text,uuid),
   save_product(uuid,text,text,text,numeric,numeric), remove_product(uuid), change_unit(uuid,text), reset_data(), set_user_role(uuid,text) from public, anon;
-grant execute on function record_sale(text,text,jsonb), record_movement(uuid,text,numeric,text,text),
+grant execute on function record_sale(text,text,jsonb,uuid), record_movement(uuid,text,numeric,text,text,uuid),
   save_product(uuid,text,text,text,numeric,numeric), remove_product(uuid), change_unit(uuid,text), reset_data(), set_user_role(uuid,text) to authenticated;
 
 -- ---------- OPTIONAL: sample products for client testing (delete these lines for a clean start) ----------
