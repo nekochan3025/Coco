@@ -47,12 +47,12 @@ jobs:
           cd android
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/CocoLumber-POS-v${APP_VERSION_NAME}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/CocoLumber-Inventory-v${APP_VERSION_NAME}.apk"
       - name: Publish the APK on the Releases page
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          APK="$GITHUB_WORKSPACE/CocoLumber-POS-v${VERSION}.apk"
+          APK="$GITHUB_WORKSPACE/CocoLumber-Inventory-v${VERSION}.apk"
           gh release create "app-v${VERSION}-build${GITHUB_RUN_NUMBER}" "$APK" --target "$GITHUB_SHA" \
-            --title "CocoLumber POS ${VERSION}" --notes "Android app. Download the .apk file below on the tablet or phone and open it."
+            --title "CocoLumber Inventory ${VERSION}" --notes "Android app. Download the .apk file below on the tablet or phone and open it."

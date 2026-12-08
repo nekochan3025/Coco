@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CocoLumber POS v10 | Annie Abella Deala Coco Lumber and Native Products</title>
+<title>CocoLumber Inventory v11 | Annie Abella Deala Coco Lumber and Native Products</title>
 <style>
 :root{--forest:#173d2b;--forest2:#24583c;--leaf:#d9edb7;--cream:#f5f4ed;--paper:#fffefa;--ink:#1d2c22;--muted:#718075;--line:#e3e7dd;--gold:#c69b53;--red:#a94c40;--blue:#456e89;--shadow:0 8px 28px #1d39220c}
 *{box-sizing:border-box}
@@ -46,7 +46,6 @@ button{cursor:pointer;border:0;border-radius:10px;padding:10px 13px;font-weight:
 .stat-icon{height:32px;width:32px;border-radius:10px;background:#edf4e7;color:var(--forest);display:grid;place-items:center;font-size:15px}
 .stat-value{font-size:25px;letter-spacing:-.7px;font-weight:800;margin:13px 0 4px}
 .stat-foot{font-size:10px;color:var(--muted)}
-.two-col{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(270px,.85fr);gap:15px}
 .card{padding:18px;min-width:0;margin-bottom:15px}
 .card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:15px}
 .card-head h3{font-size:14px;margin:0}
@@ -85,10 +84,6 @@ tbody tr:last-child td{border-bottom:0}
 .search{flex:1;min-width:180px}
 .search input{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fff}
 .callout{padding:12px 14px;border:1px solid #e5dfc7;background:#fbf6e8;border-radius:10px;font-size:11px;color:#776333;line-height:1.55;margin-bottom:14px}
-.calc{border:1px solid #dce7d5;background:#f5f9ef;border-radius:12px;padding:14px}
-.calc-line{display:flex;justify-content:space-between;gap:12px;font-size:11px;margin:6px 0}
-.calc-line.total{border-top:1px solid #dce7d5;padding-top:10px;margin-top:10px;font-weight:800;font-size:14px}
-.calc-line.total strong{color:var(--forest)}
 .empty{text-align:center;padding:25px;color:var(--muted);font-size:11px}
 .activity{display:grid;gap:13px}
 .activity-row{display:flex;gap:10px;align-items:flex-start}
@@ -105,15 +100,13 @@ tbody tr:last-child td{border-bottom:0}
 .modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:19px}
 .mobile-menu{display:none}
 .footer{text-align:center;color:#98a198;font-size:9px;margin:25px 0 0}
-.sales-lines{display:grid;gap:10px}
-.sale-line{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;align-items:end;padding:12px;border:1px solid var(--line);border-radius:12px;background:white}
-.sale-line .field label{font-size:9px}
-.sale-line .line-bf{font-size:10px;color:var(--forest);font-weight:750;padding:11px 0}
-.sale-line .f-prod{grid-column:span 3}
-.sale-line.nolumber .f-prod{grid-column:1/-1}
-.sale-line .f-n{grid-column:span 2}
-.sale-line .line-bf{grid-column:span 4}
-.sale-line .f-rm{grid-column:5/7;justify-self:end}
+.item-lines{display:grid;gap:10px}
+.item-line{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;align-items:end;padding:12px;border:1px solid var(--line);border-radius:12px;background:white}
+.item-line .field label{font-size:9px}
+.item-line .line-bf{font-size:10px;color:var(--forest);font-weight:750;padding:11px 0}
+.item-line .f-prod{grid-column:1/-1}
+.item-line .f-dim,.item-line .f-n,.item-line .line-bf{grid-column:span 2}
+.item-line .f-rm{grid-column:5/7;justify-self:end}
 .stat-value.sm{font-size:15px;line-height:1.4}
 .tx-tabs{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}
 .tx-tabs button{background:var(--paper);border:1px solid var(--line);color:var(--ink);padding:12px 20px;font-size:13px}
@@ -136,7 +129,7 @@ tbody tr:last-child td{border-bottom:0}
 .inventory-group.other{border-top:4px solid #69839b}
 .inventory-group.other .group-head{background:#edf3f7}
 .inventory-group .table-wrap{padding:0 10px 8px}
-.sale-line .dimensions.hidden{display:none}
+.item-line .dimensions.hidden{display:none}
 .role-select{border:1px solid var(--line);background:var(--paper);padding:9px 10px;border-radius:10px;font-size:11px;color:var(--ink)}
 .hidden-by-role{display:none!important}
 .section-link{cursor:pointer}
@@ -146,7 +139,6 @@ tbody tr:last-child td{border-bottom:0}
 @media(max-width:1100px){.app{grid-template-columns:215px minmax(0,1fr)}
 .main{padding:22px 18px}
 .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
-.two-col{grid-template-columns:1fr}
 .hero-side{display:none}
 }
 
@@ -170,10 +162,10 @@ tbody tr:last-child td{border-bottom:0}
 .card{padding:13px}
 .top-right{gap:6px}
 .top-right button{padding:8px 10px}
-.sale-line{grid-template-columns:repeat(2,minmax(0,1fr))}
-.sale-line .f-prod,.sale-line .line-bf,.sale-line .f-rm{grid-column:1/-1}
-.sale-line .f-dim,.sale-line .f-n{grid-column:auto}
-.sale-line .f-rm{justify-self:stretch}
+.item-line{grid-template-columns:repeat(2,minmax(0,1fr))}
+.item-line .f-prod,.item-line .line-bf,.item-line .f-rm{grid-column:1/-1}
+.item-line .f-dim,.item-line .f-n{grid-column:auto}
+.item-line .f-rm{justify-self:stretch}
 }
 
 .login{position:fixed;inset:0;background:var(--cream);display:none;align-items:center;justify-content:center;padding:18px;z-index:60}
@@ -207,7 +199,7 @@ td.wrap{white-space:normal;min-width:180px}
 <div class="login-card">
 <div class="brand-icon">A</div>
 <div>
-<h1>CocoLumber POS</h1>
+<h1>CocoLumber Inventory</h1>
 <p>Annie Abella Deala Coco Lumber &amp; Native Products</p>
 </div>
 <p id="loginHint"></p>
@@ -239,14 +231,14 @@ td.wrap{white-space:normal;min-width:180px}
 <div class="brand-icon">A</div>
 <div>
 <h1>Annie Abella Deala<br>Coco Lumber & Native Products</h1>
-<p>INVENTORY & SALES TRACKER</p>
+<p>INVENTORY TRACKER</p>
 </div>
 </div>
 <div>
 <div class="nav-label">Workspace</div>
 <nav class="nav">
-<button class="active" data-page="sales">
-<span class="ico">＋</span>New transaction</button>
+<button class="active" data-page="stock">
+<span class="ico">⇅</span>Record stock</button>
 <button data-page="dashboard">
 <span class="ico">▦</span>Overview</button>
 <button data-page="inventory">
@@ -269,7 +261,7 @@ td.wrap{white-space:normal;min-width:180px}
 </nav>
 </div>
 <div class="side-bottom">
-<strong>CocoLumber POS v10 · Branch Store</strong>Everything is saved on this device first.<br>Press <b>Approve &amp; upload</b> to copy it to the cloud.</div>
+<strong>CocoLumber Inventory v11 · Branch Store</strong>Everything is saved on this device first.<br>Press <b>Approve &amp; upload</b> to copy it to the cloud.</div>
 </aside>
 <main class="main">
 <div class="update-bar" id="updateBar" style="display:none"><span id="updateText"></span><button class="btn-primary btn-sm" onclick="installUpdate()">Update now</button></div>
@@ -277,7 +269,7 @@ td.wrap{white-space:normal;min-width:180px}
 <div>
 <button class="btn-light mobile-menu" onclick="toggleSidebar()">☰</button>
 <div class="eyebrow">Annie Abella Deala · Branch Store</div>
-<h2 id="pageTitle">New transaction</h2>
+<h2 id="pageTitle">Record stock</h2>
 </div>
 <div class="top-right">
 <button class="btn-light btn-sm wait-pill" id="topWaiting" onclick="navigate('uploads')">All uploaded</button>
@@ -294,11 +286,11 @@ td.wrap{white-space:normal;min-width:180px}
 <div>
 <div class="eyebrow">Your stock, at a glance</div>
 <h3>Good day. Here's your branch overview.</h3>
-<p>Track what came in, what went out, and what remains in stock. Every movement has a clear record, and sales are itemized automatically.</p>
+<p>Track what came in, what went out, and what remains in stock. Every movement has a clear record of who did it and when.</p>
 </div>
 <div class="hero-side">
 <strong>Branch Store</strong>
-<span>CocoLumber POS v10</span>
+<span>CocoLumber Inventory v11</span>
 </div>
 </div>
 <div class="stats">
@@ -315,10 +307,10 @@ td.wrap{white-space:normal;min-width:180px}
 <div class="stat-foot">Current lumber stock · View inventory →</div>
 </button>
 <button class="stat clickable" onclick="openHistoryType('Sold')">
-<div class="stat-top">Sales today <span class="stat-icon">₱</span>
+<div class="stat-top">Sold today <span class="stat-icon">↑</span>
 </div>
-<div class="stat-value" id="statSales">₱8,450.00</div>
-<div class="stat-foot">View today's sales →</div>
+<div class="stat-value" id="statSold">0.00</div>
+<div class="stat-foot">View what was sold today →</div>
 </button>
 <button class="stat clickable" onclick="openHistoryType('Received')">
 <div class="stat-top">Stock received today <span class="stat-icon">↓</span>
@@ -405,7 +397,7 @@ td.wrap{white-space:normal;min-width:180px}
 <div class="group-head">
 <div>
 <h3>🌲 Coco lumber</h3>
-<p>Measured in board feet · dimensions calculated during sales</p>
+<p>Measured in board feet · calculated from size and pieces</p>
 </div>
 <span class="badge" id="lumberGroupTotal">0.00 BF</span>
 </div>
@@ -473,141 +465,47 @@ td.wrap{white-space:normal;min-width:180px}
 </div>
 </section>
 
-<section class="page active" id="page-sales">
+<section class="page active" id="page-stock">
 <div class="tx-tabs" id="txTabs">
-<button type="button" class="active" data-mode="sale" onclick="setTxMode('sale')">₱ Sale</button>
-<button type="button" class="tx-stock" data-mode="in" onclick="setTxMode('in')">↓ Stock received</button>
-<button type="button" class="tx-stock" data-mode="out" onclick="setTxMode('out')">↑ Stock out</button>
-</div>
-<div id="txSale">
-<div class="two-col">
-<div class="card">
-<div class="card-head">
-<div>
-<h3>Record a sale</h3>
-<p>Itemize every requested product. No default selling price is used.</p>
-</div>
-<span class="badge">PHP · ₱</span>
-</div>
-<div class="field" style="margin-bottom:13px">
-<label>Customer name (optional)</label>
-<input id="saleCustomer" placeholder="Walk-in customer">
-</div>
-<div class="card-head">
-<div>
-<h3>Sale items</h3>
-<p>For lumber, enter dimensions and number of pieces.</p>
-</div>
-<button class="btn-outline btn-sm" onclick="addSaleLine()">＋ Add item</button>
-</div>
-<div id="saleLines" class="sales-lines">
-</div>
-<div style="display:flex;justify-content:flex-end;margin-top:12px">
-<button class="btn-light btn-sm" onclick="addSaleLine()">＋ Add another item</button>
-</div>
-</div>
-<div>
-<div class="card">
-<div class="card-head">
-<div>
-<h3>Sale summary</h3>
-<p>Totals update as you enter each line.</p>
-</div>
-</div>
-<div class="calc">
-<div class="calc-line">
-<span>Total pieces / items</span>
-<strong id="saleQtyTotal">0.00</strong>
-</div>
-<div class="calc-line">
-<span>Total lumber board feet</span>
-<strong id="saleBfTotal">0.00 BF</strong>
-</div>
-<div class="calc-line">
-<span>Itemized subtotal</span>
-<strong id="saleSub">₱0.00</strong>
-</div>
-<div class="calc-line total">
-<span>Total sale</span>
-<strong id="saleTotal">₱0.00</strong>
-</div>
-</div>
-<div class="field" style="margin-top:14px">
-<label>Notes (optional)</label>
-<textarea id="saleNote" placeholder="Optional sale notes">
-</textarea>
-</div>
-<button class="btn-primary" style="width:100%;margin-top:14px" onclick="saveSale()">Save sale & update stock</button>
-<p class="small-note">Board feet per piece = thickness (in) × width (in) × length (ft) ÷ 12. The system retains precision internally and displays two decimal places.</p>
+<button type="button" class="active" data-mode="out" onclick="setTxMode('out')">↑ Stock out</button>
+<button type="button" class="admin-only" data-mode="in" onclick="setTxMode('in')">↓ Stock received</button>
 </div>
 <div class="card">
 <div class="card-head">
 <div>
-<h3>Example calculation</h3>
-<p>2 × 2 × 8 lumber, 10 pieces</p>
+<h3 id="moveTitle">Record stock out</h3>
+<p>Add every item, then save them together. For coco lumber, enter the size and number of pieces.</p>
 </div>
+<button type="button" class="btn-outline btn-sm" onclick="addLine()">＋ Add item</button>
 </div>
-<div class="calc">
-<div class="calc-line">
-<span>Board feet per piece</span>
-<strong>2.67 BF</strong>
-</div>
-<div class="calc-line">
-<span>Quantity</span>
-<strong>10 pieces</strong>
-</div>
-<div class="calc-line total">
-<span>Stock deducted</span>
-<strong>26.67 BF</strong>
-</div>
-</div>
-</div>
-</div>
-</div>
-</div>
-<div id="txMove" style="display:none">
-<div class="card">
-<div class="card-head">
-<div>
-<h3 id="moveTitle">Record stock received</h3>
-<p>Use this whenever stock comes in or goes out. Quantities use the product's unit.</p>
-</div>
-</div>
-<form id="movementForm">
-<input type="hidden" id="moveDirection" value="IN">
-<div class="form-grid">
-<div class="field">
-<label>Product</label>
-<select id="moveProduct" required>
+<div class="field" id="reasonWrap" style="margin-bottom:13px">
+<label for="moveType">Reason</label>
+<select id="moveType">
+<option>Sold</option>
+<option>Transferred</option>
+<option>Used</option>
+<option>Returned to supplier</option>
 </select>
 </div>
-<div class="field">
-<label>Movement type</label>
-<select id="moveType" required>
-<option value="Received">Received</option>
-</select>
-</div>
-<div class="field">
-<label>Quantity (<span id="moveUnit">unit</span>)</label>
-<input type="number" id="moveQty" min="0.01" step="0.01" placeholder="Enter quantity" required>
-</div>
-<div class="field full" id="destinationWrap" style="display:none">
-<label>Where is it being transferred?</label>
+<div class="field" id="destinationWrap" style="display:none;margin-bottom:13px">
+<label for="moveDestination">Where is it being transferred?</label>
 <input id="moveDestination" placeholder="Enter destination branch / location">
 </div>
-<div class="field full">
-<label>Note / reason <span id="noteRequired" class="muted">(optional for stock received)</span>
-</label>
-<textarea id="moveNote" placeholder="Explain the reason for this movement">
-</textarea>
+<div id="moveLines" class="item-lines">
+</div>
+<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px">
+<span class="strong" id="moveBfTotal" style="font-size:12px"></span>
+<button type="button" class="btn-light btn-sm" style="margin-left:auto" onclick="addLine()">＋ Add another item</button>
+</div>
+<div class="field" style="margin-top:14px">
+<label for="moveNote">Note <span id="noteRequired" class="muted">(optional)</span></label>
+<textarea id="moveNote" placeholder="Explain the reason for this movement"></textarea>
 <div class="note-hint">A note is required for stock transferred, used, or returned to a supplier.</div>
 </div>
-</div>
 <div class="modal-actions">
-<button class="btn-primary" type="submit">Save stock movement</button>
+<button type="button" class="btn-primary" onclick="saveMovement()">Save &amp; update stock</button>
 </div>
-</form>
-</div>
+<p class="small-note">Board feet per piece = thickness (in) × width (in) × length (ft) ÷ 12.</p>
 </div>
 </section>
 <section class="page" id="page-history">
@@ -615,7 +513,7 @@ td.wrap{white-space:normal;min-width:180px}
 <div class="card-head">
 <div>
 <h3>Movement history</h3>
-<p>Audit trail of incoming stock, sales, transfers, usage, and supplier returns.</p>
+<p>Audit trail of incoming stock, sold items, transfers, usage, and supplier returns.</p>
 </div>
 <button class="btn-outline btn-sm" onclick="exportCsv()">↓ Export CSV</button>
 </div>
@@ -642,7 +540,6 @@ td.wrap{white-space:normal;min-width:180px}
 <th>Product / dimensions</th>
 <th>Type</th>
 <th>Quantity</th>
-<th>Sales amount</th>
 <th>Note</th>
 <th>Recorded by</th>
 </tr>
@@ -670,8 +567,6 @@ td.wrap{white-space:normal;min-width:180px}
 </div>
 <div class="summary-chip">Date: <strong id="reportDateLabel">Today</strong>
 </div>
-<div class="summary-chip">Sales: <strong id="reportSales">₱0.00</strong>
-</div>
 </div>
 <div class="table-wrap">
 <table>
@@ -683,7 +578,6 @@ td.wrap{white-space:normal;min-width:180px}
 <th>Sold</th>
 <th>Other out</th>
 <th>Closing stock</th>
-<th>Sales amount</th>
 </tr>
 </thead>
 <tbody id="reportRows">
@@ -825,8 +719,8 @@ td.wrap{white-space:normal;min-width:180px}
 <th>Role</th>
 <th>Dashboard</th>
 <th>Inventory</th>
-<th>Stock movement</th>
-<th>Sales</th>
+<th>Stock received</th>
+<th>Stock out</th>
 <th>Reports</th>
 <th>User management</th>
 </tr>
@@ -838,8 +732,8 @@ td.wrap{white-space:normal;min-width:180px}
 </td>
 <td>View</td>
 <td>Manage</td>
-<td>Manage</td>
-<td>Manage</td>
+<td>Record</td>
+<td>Record</td>
 <td>View / export</td>
 <td>Manage users</td>
 </tr>
@@ -850,7 +744,7 @@ td.wrap{white-space:normal;min-width:180px}
 <td>No access</td>
 <td>View only</td>
 <td>No access</td>
-<td>Record sales</td>
+<td>Record</td>
 <td>No access</td>
 <td>No access</td>
 </tr>
@@ -859,7 +753,7 @@ td.wrap{white-space:normal;min-width:180px}
 </div>
 </div>
 </section>
-<div class="footer">ANNIE ABELLA DEALA COCO LUMBER AND NATIVE PRODUCTS · COCOLUMBER POS V10</div>
+<div class="footer">ANNIE ABELLA DEALA COCO LUMBER AND NATIVE PRODUCTS · COCOLUMBER INVENTORY V11</div>
 </main>
 </div>
 <div id="toast" class="toast" role="status" aria-live="polite">

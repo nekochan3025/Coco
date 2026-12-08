@@ -1,7 +1,7 @@
 # Coco
-Customized POS for Annie Abella Deala Coco Lumber and Native Products
+Inventory app for Annie Abella Deala Coco Lumber and Native Products
 
-## Android app (v10)
+## Android app (v11, inventory only)
 Works offline; an Admin presses **Approve & upload** to copy the records to the cloud.
 - Code: `app/www/` (business rules in `core.js`). Tests: `npm test` inside `app/`.
 - Database: run the whole of `supabase/schema.sql` in Supabase > SQL Editor.

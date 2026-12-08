@@ -1,4 +1,4 @@
-// The records on this device (IndexedDB). Each save is ONE transaction: a crash can never keep half a sale.
+// The records on this device (IndexedDB). Each save is ONE transaction: a crash can never keep half an entry.
 // Nothing here deletes records except wipe() and replaceAll(), which only the Admin's Erase / Restore / first copy call.
 // shortcut: database version 1; if it ever goes up, an update rolled back by the updater could no longer open it, so add stores with care.
 (() => {

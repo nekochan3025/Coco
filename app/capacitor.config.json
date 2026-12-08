@@ -1,6 +1,6 @@
 {
   "appId": "app.cocopos.branch",
-  "appName": "CocoLumber POS",
+  "appName": "CocoLumber Inventory",
   "webDir": "www",
   "plugins": {
     "CapacitorUpdater": {

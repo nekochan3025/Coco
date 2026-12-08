@@ -1,8 +1,9 @@
-// CocoLumber POS business rules, run on the device. Pure functions: they never change the state they are given.
+// CocoLumber Inventory business rules, run on the device. Pure functions: they never change the state they are given.
 // Each action returns a "change set" that the store writes in ONE transaction, or throws and changes nothing.
 // The rules mirror the database functions in supabase/schema.sql (same limits, same messages).
 (() => {
 const LUMBER = 'Coco lumber';
+// 'sales' only holds what version 10 recorded: kept and still uploaded, never shown.
 const STORES = ['products', 'categories', 'movements', 'sales', 'entries'];
 const round8 = n => Math.round(n * 1e8) / 1e8;
 const round2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -47,58 +48,39 @@ function txn(state, ctx) {
 const needAdmin = ctx => { if (ctx.user.role !== 'admin') fail('Admins only.'); };
 const needStaff = ctx => { if (!['admin', 'cashier'].includes(ctx.user.role)) fail('Your account is not approved yet.'); };
 
-function recordSale(state, { items, customer, note }, ctx) {
+const OUT_TYPES = ['Sold', 'Transferred', 'Used', 'Returned to supplier'];
+
+// Stock received (Admin) or stock out (Admin or Cashier). Several items are saved together: all of them or none.
+function recordMovement(state, { type, items, note, dest }, ctx) {
   needStaff(ctx);
-  if (!Array.isArray(items) || !items.length) fail('Add at least one sale item.');
-  const t = txn(state, ctx), saleId = ctx.uuid(), out = [];
-  const cust = clean(customer) || null, nte = clean(note) || null;
-  let total = 0;
+  const isIn = type === 'Received', nte = clean(note) || null, to = clean(dest);
+  if (isIn) needAdmin(ctx);
+  else if (!OUT_TYPES.includes(type)) fail('Invalid movement type.');
+  if (!Array.isArray(items) || !items.length) fail('Add at least one item.');
+  if (!isIn && type !== 'Sold' && !nte) fail('Please add a required note for stock out.');
+  if (type === 'Transferred' && !to) fail('Please enter the transfer destination.');
+  const why = isIn ? (nte || 'Stock received') : type === 'Transferred' ? `To ${to} · ${nte}` : nte;
+  const t = txn(state, ctx), lines = [];
   for (const it of items) {
-    const p = t.product(it.product_id);
+    const p = t.product(it.productId);
     if (!p || p.removed) fail('Product not found.');
     if (t.kids(p.id).length) fail(`Choose a size for ${p.name}.`);
-    const qty = Number(it.qty), price = it.price === '' || it.price == null ? NaN : Number(it.price);
-    if (!(qty > 0) || !(price >= 0) || !isFinite(qty) || !isFinite(price)) fail('Enter quantity and actual selling price for each item.');
-    const lumber = p.category === LUMBER;
-    let used = qty, dims = null, base = `${qty} ${p.unit}`;
+    const name = t.label(p), qty = Number(it.qty), lumber = p.category === LUMBER;
+    if (!(qty > 0) || !isFinite(qty)) fail(`Enter a quantity greater than zero for ${name}.`);
+    let used = qty, dims = null;
     if (lumber) {
       const th = Number(it.thick), w = Number(it.width), l = Number(it.length);
-      if (!(th > 0 && w > 0 && l > 0)) fail('Enter lumber thickness, width, and length for every lumber line.');
       used = round8((th * w * l / 12) * qty);
+      if (!(th > 0 && w > 0 && l > 0 && used > 0) || !isFinite(used)) fail('Enter lumber thickness, width, and length for every lumber line.');
       dims = `${th} × ${w} × ${l}`;
-      base = `${qty} pcs · ${dims}`;
     }
-    const name = t.label(p);
-    if (used > p.stock + 1e-9) fail(`Not enough stock for ${name}. Required: ${shown(used)} ${p.unit}; available: ${shown(p.stock)} ${p.unit}.`);
-    const lineTotal = round2(qty * price);
-    total = round2(total + lineTotal);
-    t.edit('products', p, { stock: round8(p.stock - used) });
-    t.movement({
-      productId: p.id, product: name, type: 'Sold', qty: used, unit: lumber ? 'board feet' : p.unit, amount: lineTotal,
-      note: [base, cust && `Customer: ${cust}`, nte].filter(Boolean).join(' · '), dimensions: dims, pieces: qty,
-    });
-    out.push({ product: name, qty, unit: lumber ? 'pieces' : p.unit, amount: lineTotal, details: lumber ? `${dims} lumber · ${shown(used)} BF` : base });
+    if (!isIn && used > p.stock + 1e-9) fail(`Not enough stock for ${name}. Required: ${shown(used)} ${p.unit}; available: ${shown(p.stock)} ${p.unit}.`);
+    t.edit('products', p, { stock: round8(p.stock + (isIn ? used : -used)) });
+    t.movement({ productId: p.id, product: name, type, qty: used, unit: p.unit, dimensions: dims, pieces: lumber ? qty : null,
+      note: lumber ? [`${qty} pcs · ${dims}`, why].filter(Boolean).join(' · ') : why });
+    lines.push(lumber ? `${name} × ${qty} pcs (${shown(used)} board feet)` : `${name} × ${qty} ${p.unit}`);
   }
-  t.put('sales', { id: saleId, date: ctx.now.toISOString(), total, customer: cust || 'Walk-in', note: nte, items: out, user: ctx.user.email, up: false, cancelled: false, entryId: t.entry.id });
-  return t.result('sale', `Sale ₱${total.toFixed(2)}: ${out.map(i => `${i.product} × ${i.qty}`).join(', ')}`, { total });
-}
-
-function recordMovement(state, { productId, type, qty, note, dest }, ctx) {
-  needAdmin(ctx);
-  const isIn = type === 'Received', q = Number(qty), nte = clean(note) || null;
-  if (!['Received', 'Transferred', 'Used', 'Returned to supplier'].includes(type)) fail('Invalid movement type.');
-  if (!(q > 0) || !isFinite(q)) fail('Enter a quantity greater than zero.');
-  if (!isIn && !nte) fail('Please add a required note for stock out.');
-  if (type === 'Transferred' && !clean(dest)) fail('Please enter the transfer destination.');
-  const t = txn(state, ctx), p = t.product(productId);
-  if (!p || p.removed) fail('Product not found.');
-  if (t.kids(p.id).length) fail(`Choose a size for ${p.name}.`);
-  if (!isIn && q > p.stock + 1e-9) fail(`Insufficient stock. Available: ${shown(p.stock)} ${p.unit}.`);
-  const name = t.label(p);
-  t.edit('products', p, { stock: round8(p.stock + (isIn ? q : -q)) });
-  t.movement({ productId: p.id, product: name, type, qty: q, unit: p.unit,
-    note: isIn ? (nte || 'Stock received') : type === 'Transferred' ? `To ${clean(dest)} · ${nte}` : nte });
-  return t.result('movement', `${type} ${q} ${p.unit} · ${name}`);
+  return t.result('movement', `${type}: ${lines.join(', ')}`);
 }
 
 function saveProduct(state, { id, name, category, unit, stock, reorder, parentId }, ctx) {
@@ -216,12 +198,12 @@ function deleteCategory(state, { id }, ctx) {
   return t.result('category', `Deleted category ${c.name}`);
 }
 
-// Undo a sale or stock movement that has NOT been uploaded yet. Nothing is erased: it is marked cancelled.
+// Undo a stock movement (or a version 10 sale) that has NOT been uploaded yet. Nothing is erased: it is marked cancelled.
 function cancelEntry(state, { id }, ctx) {
   needAdmin(ctx);
   const entry = state.entries.find(e => e.id === id);
   if (!entry || entry.status !== 'waiting') fail('Only an entry that is still waiting can be cancelled.');
-  if (!['sale', 'movement'].includes(entry.kind)) fail('Only sales and stock movements can be cancelled. Fix a product change by editing it again.');
+  if (!['sale', 'movement'].includes(entry.kind)) fail('Only stock movements can be cancelled. Fix a product change by editing it again.');
   const t = txn(state, ctx);
   for (const m of state.movements.filter(x => x.entryId === id)) {
     const p = t.product(m.productId);
@@ -303,6 +285,6 @@ function readBackup(text) {
   return b;
 }
 
-globalThis.Core = { STORES, emptyState, apply, recordSale, recordMovement, saveProduct, removeProduct, changeUnit,
+globalThis.Core = { STORES, emptyState, apply, recordMovement, saveProduct, removeProduct, changeUnit,
   addCategory, renameCategory, deleteCategory, cancelEntry, buildBatch, markUploaded, fromCloud, makeBackup, readBackup, round8, round2 };
 })();
