@@ -1,0 +1,13 @@
+{
+  "appId": "app.cocopos.branch",
+  "appName": "CocoLumber POS",
+  "webDir": "www",
+  "plugins": {
+    "CapacitorUpdater": {
+      "autoUpdate": false,
+      "statsUrl": "",
+      "updateUrl": "",
+      "channelUrl": ""
+    }
+  }
+}

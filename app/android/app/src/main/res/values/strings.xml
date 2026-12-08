@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">CocoLumber POS</string>
+    <string name="title_activity_main">CocoLumber POS</string>
+    <string name="package_name">app.cocopos.branch</string>
+    <string name="custom_url_scheme">app.cocopos.branch</string>
+</resources>

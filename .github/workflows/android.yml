@@ -1,0 +1,58 @@
+name: Android app
+
+# Builds the signed APK. Runs when a version tag (app-v...) is pushed, or by hand from the Actions tab.
+on:
+  push:
+    tags: ['app-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Check the signing key is set
+        env:
+          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$SIGNING_KEY_BASE64" ] || [ -z "$SIGNING_PASSWORD" ]; then
+            echo "::error::Add the SIGNING_KEY_BASE64 and SIGNING_PASSWORD secrets (Settings > Secrets and variables > Actions), then run again."
+            exit 1
+          fi
+          echo "$SIGNING_KEY_BASE64" | base64 -d > "$RUNNER_TEMP/cocopos.p12"
+      - run: npm ci
+      - run: npm test
+      - run: npx cap sync android
+      - name: Build the APK
+        env:
+          SIGNING_KEY_FILE: ${{ runner.temp }}/cocopos.p12
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          APP_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          export APP_VERSION_NAME=$(node -p "require('./package.json').version")
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/CocoLumber-POS-v${APP_VERSION_NAME}.apk"
+      - name: Publish the APK on the Releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          APK="$GITHUB_WORKSPACE/CocoLumber-POS-v${VERSION}.apk"
+          gh release create "app-v${VERSION}-build${GITHUB_RUN_NUMBER}" "$APK" --target "$GITHUB_SHA" \
+            --title "CocoLumber POS ${VERSION}" --notes "Android app. Download the .apk file below on the tablet or phone and open it."

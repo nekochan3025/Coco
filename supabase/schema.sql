@@ -406,3 +406,85 @@ do $$ begin
   begin alter publication supabase_realtime add table sales; exception when duplicate_object then null; end;
   begin alter publication supabase_realtime add table categories; exception when duplicate_object then null; end;
 end $$;
+
+-- ---------- ANDROID APP (v10): the device keeps the records, an Admin presses "Approve & upload" ----------
+create table if not exists sync_state (
+  id boolean primary key default true check (id),   -- always exactly one row
+  version bigint not null default 0,
+  last_batch uuid,
+  updated_at timestamptz not null default now()
+);
+insert into sync_state (id) values (true) on conflict do nothing;
+alter table sync_state enable row level security;
+drop policy if exists sync_state_read on sync_state;
+create policy sync_state_read on sync_state for select to authenticated using (is_staff());
+grant select on sync_state to authenticated;
+
+-- Any change made outside the app (the old website, the SQL editor) also moves the version on,
+-- so the app refuses to upload on top of it instead of silently overwriting it.
+create or replace function bump_sync() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if coalesce(current_setting('cocopos.uploading', true), '') <> 'on' then
+    update sync_state set version = version + 1, last_batch = null, updated_at = now() where id;
+  end if;
+  return null;
+end $$;
+do $$ declare t text; begin
+  foreach t in array array['products','categories','movements','sales'] loop
+    execute format('drop trigger if exists %I on %I', t || '_bump_add', t);
+    execute format('create trigger %I after insert or delete on %I for each row execute function bump_sync()', t || '_bump_add', t);
+    execute format('drop trigger if exists %I on %I', t || '_bump_edit', t);
+    execute format('create trigger %I after update on %I for each row when (old.* is distinct from new.*) execute function bump_sync()', t || '_bump_edit', t);
+  end loop;
+end $$;
+
+-- Everything waiting on the device arrives in ONE transaction: all of it is saved, or none of it.
+-- Sending the same records again changes nothing (history rows are matched by id).
+create or replace function upload_batch(p_batch uuid, p_base bigint, p_unacked uuid[], p_products jsonb, p_categories jsonb,
+  p_movements jsonb, p_sales jsonb, p_void uuid[]) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare s sync_state%rowtype;
+begin
+  if not is_admin() then raise exception 'Admins only.'; end if;
+  if coalesce(jsonb_array_length(p_categories), 0) = 0 then raise exception 'The upload is incomplete. Nothing was uploaded.'; end if;
+  select * into s from sync_state where id for update;
+  -- accept if nothing changed since this device last synced, or the last change was this device's own unanswered upload
+  if s.version is distinct from p_base and not coalesce(s.last_batch = any(p_unacked), false) then
+    raise exception 'The cloud has changes that this device does not have (from another device, the website, or an old backup). Nothing was uploaded.';
+  end if;
+  perform set_config('cocopos.uploading', 'on', true);
+
+  delete from categories where not protected and id not in (select (e->>'id')::uuid from jsonb_array_elements(p_categories) e);
+  update categories set name = '~' || id::text where not protected;   -- temporary, so swapped names never collide
+  insert into categories (id, name, protected)
+    select x.id, x.name, x.protected from jsonb_to_recordset(p_categories) as x(id uuid, name text, protected boolean)
+    on conflict (id) do update set name = excluded.name;
+
+  insert into products (id, name, category, unit, stock, reorder, removed, parent_id, created_at)
+    select x.id, x.name, x.category, x.unit, x.stock, x.reorder, x.removed, x.parent_id, x.created_at
+    from jsonb_to_recordset(p_products) as x(id uuid, name text, category text, unit text, stock numeric, reorder numeric,
+      removed boolean, parent_id uuid, created_at timestamptz)
+    on conflict (id) do update set name = excluded.name, category = excluded.category, unit = excluded.unit,
+      stock = excluded.stock, reorder = excluded.reorder, removed = excluded.removed, parent_id = excluded.parent_id;
+
+  -- entries the Admin cancelled on the device (only matters if an earlier, unanswered upload had already sent them)
+  delete from movements where id = any(coalesce(p_void, '{}'));
+  delete from sales where id = any(coalesce(p_void, '{}'));
+
+  insert into movements (id, created_at, product_id, product, type, dir, qty, unit, amount, note, dimensions, pieces, user_email)
+    select x.id, x.created_at, x.product_id, x.product, x.type, x.dir, x.qty, x.unit, x.amount, x.note, x.dimensions, x.pieces, x.user_email
+    from jsonb_to_recordset(p_movements) as x(id uuid, created_at timestamptz, product_id uuid, product text, type text, dir text,
+      qty numeric, unit text, amount numeric, note text, dimensions text, pieces numeric, user_email text)
+    on conflict (id) do nothing;
+
+  insert into sales (id, created_at, total, customer, note, items, user_email)
+    select x.id, x.created_at, x.total, x.customer, x.note, x.items, x.user_email
+    from jsonb_to_recordset(p_sales) as x(id uuid, created_at timestamptz, total numeric, customer text, note text, items jsonb, user_email text)
+    on conflict (id) do nothing;
+
+  update sync_state set version = version + 1, last_batch = p_batch, updated_at = now() where id returning version into s.version;
+  return s.version;
+end $$;
+revoke all on function upload_batch(uuid,bigint,uuid[],jsonb,jsonb,jsonb,jsonb,uuid[]) from public, anon;
+grant execute on function upload_batch(uuid,bigint,uuid[],jsonb,jsonb,jsonb,jsonb,uuid[]) to authenticated;
